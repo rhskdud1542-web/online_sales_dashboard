@@ -69,7 +69,10 @@ The five private source ledgers are:
 
 Storage reads a consistent snapshot of the ledgers. Writes use revision checks and one atomic database transaction.
 Simultaneous reads share an in-flight request but receive independent snapshot copies; completed reads are not cached. Transient read failures retry up to three attempts. Writes are never automatically retried.
-This prevents lost updates but is not optimized for very large histories; database-side filtered aggregation and incremental writes are a future scaling step.
+Apply `supabase/migrations/005_incremental_sales_storage.sql` after 004 before using the updated uploader. It installs a private incremental writer without rewriting existing rows. Sales uploads send only inserted/changed rows and explicit removed IDs, with the existing all-collection revision checks and atomic rollback. Non-sales ledgers keep their existing storage contract.
+If full-snapshot SQL aggregation times out (57014), reads switch to bounded pages with revision checks before/after. Concurrent changes restart the read; a mixed-version snapshot is never accepted. Large-history filtered aggregation remains a future scaling step.
+Daily uploads now bypass the full snapshot: they query same-channel order/item identifiers (and date fallback rows), apply the existing occurrence-based matching rules, and commit one incremental transaction. Product mapping preview reads only mapping records. Date replacement loads only affected source rows and upload records. Reads verify all ledger revisions before/after, and writes still reject stale revisions without automatic retries.
+The main dashboard fetches compact fields for the selected/comparison periods, required weekly baselines and full chart month; it omits raw rows and buyer details. It reuses existing formulas and cost/correction/claim application rather than changing financial definitions. Each paginated query has at most three pages in flight. Metadata product choices also omit source/customer fields. These improvements require no migration beyond the already-installed 005. Database-side pre-aggregated reporting remains future work.
 Do not claim unlimited volume or zero downtime.
 
 ## Archive Safety

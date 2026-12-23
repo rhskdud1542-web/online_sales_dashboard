@@ -8,7 +8,7 @@ import { Table, Td, Th } from "@/components/ui/table";
 import { formatWon } from "@/lib/utils";
 import type { PriceChange } from "@/lib/sales/price-corrections";
 
-type Order = { id: string; date: string; orderNo: string | null; sourceItemId: string | null; quantity: number; paidAmount: number; originalPaidAmount: number; netSales: number; cancelAmount: number; refundAmount: number; orderStatus: string | null; isCancelled: boolean; revision: number; history: PriceChange[] };
+type Order = { id: string; date: string; orderNo: string | null; sourceItemId: string | null; quantity: number | string; paidAmount: number; originalPaidAmount: number; netSales: number; cancelAmount: number; refundAmount: number; orderStatus: string | null; isCancelled: boolean; revision: number; history: PriceChange[] };
 type MissingOrder = { id: string; rowNumber: number; fileName: string; orderNo: string; message: string };
 export function OrderPriceEditor({ channel, name, option }: { channel: string; name: string; option: string }) {
   const [orders, setOrders] = useState<Order[]>([]);

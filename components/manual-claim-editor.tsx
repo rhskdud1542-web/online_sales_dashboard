@@ -8,7 +8,7 @@ import { Table, Td, Th } from "@/components/ui/table";
 import { formatWon } from "@/lib/utils";
 import type { ManualClaim } from "@/lib/sales/manual-claims";
 
-export type ClaimOrder = { id: string; date: string; channelName: string; orderNo: string | null; recipientName?: string; sourceItemId?: string | null; productName: string; optionName: string | null; quantity: number; paidAmount: number; netSales: number; manualClaim: ManualClaim | null };
+export type ClaimOrder = { id: string; date: string; channelName: string; orderNo: string | null; recipientName?: string; sourceItemId?: string | null; productName: string; optionName: string | null; quantity: number | string; paidAmount: number; netSales: number; manualClaim: ManualClaim | null };
 export function ManualClaimEditor({ initial, onSaved, onClose }: { initial?: ClaimOrder | null; onSaved: () => void; onClose: () => void }) {
   const [search, setSearch] = useState("");
   const [orders, setOrders] = useState<ClaimOrder[]>([]);
@@ -51,7 +51,7 @@ export function ManualClaimEditor({ initial, onSaved, onClose }: { initial?: Cla
       {searched && <><div className="mb-3 overflow-x-auto"><Table>
         <thead><tr><Th>날짜</Th><Th>플랫폼</Th><Th>주문번호</Th><Th>수취인</Th><Th>상품·옵션</Th><Th>수량</Th><Th>결제금액</Th><Th>선택</Th></tr></thead>
         <tbody>{orders.length ? orders.map(row => <tr key={row.id}>
-          <Td>{row.date}</Td><Td>{row.channelName}</Td><Td>{row.orderNo ?? "-"}{row.sourceItemId && <span className="block text-xs">{row.sourceItemId}</span>}</Td>
+          <Td>{row.date}</Td><Td>{row.channelName}</Td><Td className="min-w-52"><div><span className="mr-2 text-xs text-gray-500">주문번호</span><span className="break-all">{row.orderNo ?? "-"}</span></div>{row.sourceItemId && <div className="mt-1 text-xs"><span className="mr-2 text-gray-500">상품주문번호</span><span className="break-all">{row.sourceItemId}</span></div>}</Td>
           <Td>{row.recipientName || "미기재"}</Td><Td>{row.productName}<span className="block text-xs text-gray-500">{row.optionName}</span></Td><Td>{row.quantity}</Td><Td>{formatWon(row.paidAmount)}</Td>
           <Td><Button variant={selected?.id === row.id ? "default" : "outline"} disabled={busy} onClick={() => select(row)}>{selected?.id === row.id ? "선택됨" : "선택"}</Button></Td>
         </tr>) : <tr><Td colSpan={8}>검색 결과가 없습니다.</Td></tr>}</tbody></Table></div>
