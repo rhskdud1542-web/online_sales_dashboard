@@ -1,7 +1,13 @@
 import { addDays, differenceInCalendarDays, endOfMonth, format, startOfMonth } from "date-fns";
 import { enumerateDates, type DateRange } from "@/lib/sales/date-range";
 import { percentChange } from "@/lib/sales/normalize";
+import { kpiWeekChange } from "@/lib/sales/dashboard-kpis";
 import { readLocalDb, type LocalAdItem, type LocalSalesItem } from "@/lib/sales/local-store";
+import { analyzeProfit } from "@/lib/operations/profit";
+import { readOperations } from "@/lib/operations/store";
+import { readFees } from "@/lib/sales/fee-store";
+import { matchesNovemberNaverSettlement } from "@/lib/sales/settlement-reference";
+import { novemberNaverAdjustment } from "@/lib/sales/november-naver-adjustments";
 
 export interface LocalAnalyticsFilters {
   channelId?: string | null;
@@ -11,13 +17,14 @@ export interface LocalAnalyticsFilters {
   category?: string | null;
 }
 
-function summarize(rows: LocalSalesItem[]) {
+export function summarize(rows: LocalSalesItem[]) {
   const activeRows = rows.filter((row) => !row.isCancelled);
   const orders = new Set(activeRows.map((row) => `${row.channelCode}|${row.orderNo ?? row.id}`));
   const grossSales = activeRows.reduce((sum, row) => sum + row.paidAmount, 0);
   const netSales = activeRows.reduce((sum, row) => sum + row.netSales, 0);
   const quantity = activeRows.reduce((sum, row) => sum + row.quantity, 0);
   const packCount = activeRows.reduce((sum, row) => sum + (row.packCount ?? row.quantity), 0);
+  const unknownQuantityRows = activeRows.filter(row => row.quantityUnknown).length;
   const cancelRefundAmount = rows.reduce((sum, row) => sum + row.cancelAmount + row.refundAmount, 0);
   const discountAmount = activeRows.reduce((sum, row) => sum + row.discountAmount, 0);
   const orderCount = orders.size;
@@ -34,8 +41,9 @@ function summarize(rows: LocalSalesItem[]) {
     orderCount,
     quantity,
     packCount,
+    unknownQuantityRows,
     averageOrderValue: orderCount ? netSales / orderCount : 0,
-    averageUnitPrice: packCount ? netSales / packCount : 0,
+    averageUnitPrice: unknownQuantityRows ? null : packCount ? netSales / packCount : 0,
     cancelRefundAmount,
     discountAmount
   };
@@ -50,7 +58,7 @@ function summarizeAds(rows: LocalAdItem[]) {
   return { adCost, adSales, clicks, impressions, orders, roas: adCost ? (adSales / adCost) * 100 : null };
 }
 
-function filterRows(rows: LocalSalesItem[], range: DateRange, filters: LocalAnalyticsFilters) {
+export function filterRows(rows: LocalSalesItem[], range: DateRange, filters: LocalAnalyticsFilters) {
   return rows.filter((row) => {
     if (row.orderDate < range.from || row.orderDate > range.to) return false;
     if (filters.channelId && row.channelCode !== filters.channelId) return false;
@@ -120,10 +128,21 @@ function monthlyForecast(monthToDateSales: number, latestDate: string) {
   return Math.round((monthToDateSales / elapsed) * totalDays);
 }
 
-export async function getLocalAnalytics(range: DateRange, compareRange: DateRange, filters: LocalAnalyticsFilters) {
+export async function getLocalAnalytics(range: DateRange, compareRange: DateRange, filters: LocalAnalyticsFilters, includeProfit = false, latestDateOverride?:string|null) {
   const db = await readLocalDb();
+  let platformProfit: { channels: ReturnType<typeof analyzeProfit>["channels"]; vatBasis: string } | null = null;
+  let platformProfitError: string | null = null;
+  if (includeProfit) {
+    try {
+      const state = await readOperations(), fees = await readFees();
+      const profit = analyzeProfit(db.items, state, fees, range, { channel: filters.channelId ?? "", product: "", grain: "day", productId: filters.productId ?? undefined, status: filters.status ?? undefined, region: filters.region ?? undefined });
+      platformProfit = { channels: profit.channels, vatBasis: state.settings.vatBasis };
+    } catch {
+      platformProfitError = "수익 자료를 불러오지 못했습니다. 수익분석에서 확인해 주세요.";
+    }
+  }
   const latestSalesDate =
-    db.items.reduce<string | null>((latest, row) => (!latest || row.orderDate > latest ? row.orderDate : latest), null) ??
+    latestDateOverride ?? db.items.reduce<string | null>((latest, row) => (!latest || row.orderDate > latest ? row.orderDate : latest), null) ??
     format(new Date(), "yyyy-MM-dd");
   const rows = filterRows(db.items, range, filters);
   const chartMonth = new Date(`${range.to}T00:00:00`);
@@ -134,7 +153,14 @@ export async function getLocalAnalytics(range: DateRange, compareRange: DateRang
   const current = summarize(rows);
   const previous = summarize(previousRows);
   const today = summarize(filterRows(db.items, sameDayRange(range.to), filters));
-  const yesterday = summarize(filterRows(db.items, previousDay(range.to), filters));
+  const yesterdayRange = previousDay(range.to);
+  const yesterday = summarize(filterRows(db.items, yesterdayRange, filters));
+  const yesterdayTrendRange = { from: format(addDays(new Date(`${yesterdayRange.from}T00:00:00`), -6), "yyyy-MM-dd"), to: yesterdayRange.to };
+  const yesterdayTrend = trendRows(filterRows(db.items, yesterdayTrendRange, filters), yesterdayTrendRange);
+  const weekRange = { from: format(addDays(new Date(`${range.from}T00:00:00`), -7), "yyyy-MM-dd"), to: format(addDays(new Date(`${range.to}T00:00:00`), -7), "yyyy-MM-dd") };
+  const weekRows = filterRows(db.items, weekRange, filters), week = summarize(weekRows);
+  const yesterdayWeekRange = previousWeekSameDay(yesterdayRange.to);
+  const yesterdayWeekRows = filterRows(db.items, yesterdayWeekRange, filters), yesterdayWeek = summarize(yesterdayWeekRows);
   const sameWeekday = summarize(filterRows(db.items, previousWeekSameDay(range.to), filters));
   const monthToDate = summarize(filterRows(db.items, monthRange(range.to), filters));
   const adSummary = summarizeAds(adRows);
@@ -148,7 +174,7 @@ export async function getLocalAnalytics(range: DateRange, compareRange: DateRang
         channelId,
         channelName: grouped[0]?.channelName ?? channelId,
         ...metric,
-        share: current.grossSales ? (metric.grossSales / current.grossSales) * 100 : 0,
+        share: current.netSales ? (metric.netSales / current.netSales) * 100 : 0,
         cancelRefundRate: metric.grossSales ? (metric.cancelRefundAmount / metric.grossSales) * 100 : 0,
         changeRate: percentChange(metric.netSales, prev.netSales)
       };
@@ -164,7 +190,7 @@ export async function getLocalAnalytics(range: DateRange, compareRange: DateRang
         productId: grouped[0]?.productId,
         productName,
         ...metric,
-        share: current.grossSales ? (metric.grossSales / current.grossSales) * 100 : 0,
+        share: current.netSales ? (metric.netSales / current.netSales) * 100 : 0,
         changeRate: percentChange(metric.netSales, prev.netSales)
       };
     })
@@ -195,8 +221,11 @@ export async function getLocalAnalytics(range: DateRange, compareRange: DateRang
     range,
     compareRange,
     localMode: true,
+    naverNovemberAdjustment: matchesNovemberNaverSettlement(range, filters) ? novemberNaverAdjustment(db.items) : null,
     latestSalesDate,
     latestUploadAt,
+    platformProfit,
+    platformProfitError,
     uploadStats: {
       completed: db.uploads.filter((upload) => upload.status === "completed").length + db.adUploads.filter((upload) => upload.status === "completed").length,
       failed: db.uploads.filter((upload) => upload.status === "failed").length + db.adUploads.filter((upload) => upload.status === "failed").length,
@@ -221,7 +250,16 @@ export async function getLocalAnalytics(range: DateRange, compareRange: DateRang
       ...adSummary
     },
     previous,
+    weeklyComparison: {
+      range: weekRange,
+      yesterdayRange: yesterdayWeekRange,
+      netSales: kpiWeekChange(current.netSales, weekRows.length ? week.netSales : null),
+      orders: kpiWeekChange(current.orderCount, weekRows.length ? week.orderCount : null),
+      yesterdaySales: kpiWeekChange(yesterday.netSales, yesterdayWeekRows.length ? yesterdayWeek.netSales : null)
+    },
     trend: trendRows(rows, range),
+    yesterdayTrend,
+    yesterdayTrendRange,
     monthlyTrend,
     monthlyTrendRange,
     adTrend: adTrendRows(adRows, range),

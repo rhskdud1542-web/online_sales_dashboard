@@ -22,6 +22,14 @@ export type StandardField =
 export type ColumnMapping = Partial<Record<StandardField, string>>;
 
 export interface ParsedSalesRow {
+  quantityUnknown?: boolean;
+  salesConfirmation?: { kind: 'settlement_gift' | 'settlement_review' | 'selfmall_points'; sourceFile: string; sourceHash: string; sourceRow: number; confirmedAt: string; reportingDate: string; paymentDateVerified?: boolean };
+  buyerPaidAmount?: number;
+  naverSalesBasis?: 'seller_v1';
+  pointAmount?: number;
+  feeDeductedFromSales?: boolean;
+  platformFeeRate?: number;
+  discountIncludedInSales?: boolean;
   sourceItemId?: string | null;
   inflowPath?: string | null;
   platformFee?: number | null;

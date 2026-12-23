@@ -1,5 +1,8 @@
 import path from "node:path";
-import { readLedger, writeLedger, withLedgerMutation, withCloudSnapshot } from "@/lib/storage/ledger";
+import { readLedger, writeLedger, withLedgerMutation, withCloudSnapshot, hasCloudSnapshot } from "@/lib/storage/ledger";
+import { cloudStorageEnabled } from "@/lib/storage/mode";
+import { withTargetedUpload } from "./cloud-scope";
+import { recalculateSales } from './toss-fees';
 import { channelLabels } from "@/lib/sales/columns";
 import { makeItemDedupeKey } from "@/lib/sales/parser";
 import { sourceOrderIdentity } from "@/lib/sales/order-identity";
@@ -8,12 +11,16 @@ import { resolveProductName } from "@/lib/sales/products";
 import { readProductMappings } from "@/lib/sales/product-mapping-store";
 import { applyPriceCorrections, readPriceCorrections, type PriceChange } from "@/lib/sales/price-corrections";
 import { applyManualClaims, readManualClaims, restoreClaimSource, type ManualClaim, type ClaimBase } from "@/lib/sales/manual-claims";
+import type { SettlementReview } from '@/lib/settlements/review-model';
+import { applyReviewExclusions, restoreReviewSource } from '@/lib/settlements/review-effects';
 import type { ChannelCode, ColumnMapping, ParsedAdRow, ParsedSalesRow, RowValidationError, UploadSummary } from "@/lib/types";
 
 export type UploadMode = "append" | "replace_date" | "replace_file";
 export type DuplicateAction = "skip" | "overwrite" | "cancel";
 
 export interface LocalUpload {
+  excludedUnpaidRows?: number;
+  excludedUnpaidOrders?: number;
   id: string;
   channelCode: ChannelCode;
   channelName: string;
@@ -56,6 +63,19 @@ export interface LocalAdUpload {
 }
 
 export interface LocalSalesItem {
+  reviewBase?: {isCancelled:boolean;netSales:number;orderStatus:string|null};
+  reviewExclusion?: {key:string;note:string};
+  // Financial-only confirmed sales use zero placeholders, not a confirmed quantity of zero.
+  quantityUnknown?: boolean;
+  salesConfirmation?: ParsedSalesRow['salesConfirmation'];
+  naverSettlementSource?: { fileName: string; fileHash: string; sourceRow: number; basis: number; status: string; previousNetSales: number | null; reconciledAt: string };
+  buyerPaidAmount?: number;
+  naverSalesBasis?: 'seller_v1';
+  pointAmount?: number;
+  profitSourceSupplement?: { fields: Record<string, unknown>; sourceFile: string; sourceHash: string; sourceRow: number; restoredAt: string };
+  feeDeductedFromSales?: boolean;
+  platformFeeRate?: number;
+  discountIncludedInSales?: boolean;
   manualClaim?: ManualClaim;
   claimBase?: ClaimBase;
   originalPaidAmount?: number;
@@ -122,9 +142,11 @@ export interface LocalUploadError {
   errorMessage: string;
   rawRow: Record<string, unknown>;
   createdAt: string;
+  resolution?: { kind: 'customer_cancelled'; confirmedAt: string };
 }
 
 export interface LocalDatabase {
+  settlementReviews?: SettlementReview[];
   uploads: LocalUpload[];
   adUploads: LocalAdUpload[];
   items: LocalSalesItem[];
@@ -133,6 +155,8 @@ export interface LocalDatabase {
 }
 
 export interface CommitLocalUploadInput {
+  excludedUnpaidRows?: number;
+  excludedUnpaidOrders?: number;
   channelCode: ChannelCode;
   salesDate: string | null;
   fileName: string;
@@ -162,19 +186,30 @@ export function withSalesMutation<T>(callback: () => Promise<T>): Promise<T> {
   return withLedgerMutation("sales", dbPath, callback);
 }
 
+export async function markUploadErrorsCustomerCancelled(ids: readonly string[]) {
+  await withSalesMutation(async () => {
+    const db = await readLedger('sales', dbPath, emptyDb());
+    const selected = new Set(ids), confirmedAt = new Date().toISOString();
+    const errors = db.errors.map(error => selected.has(error.id) && !error.resolution
+      ? { ...error, resolution: { kind: 'customer_cancelled' as const, confirmedAt } } : error);
+    if (errors.some((error, index) => error !== db.errors[index])) await writeLedger('sales', dbPath, { ...db, errors });
+  });
+}
+
 function emptyDb(): LocalDatabase {
   return { uploads: [], adUploads: [], items: [], ads: [], errors: [] };
 }
 
 function normalizeDb(db: Partial<LocalDatabase>): LocalDatabase {
   return {
+    ...(db.settlementReviews!==undefined?{settlementReviews:db.settlementReviews}:{}),
     uploads: db.uploads ?? [],
     adUploads: db.adUploads ?? [],
     items: (db.items ?? []).map((item) => ({
       ...item,
       packCount: item.packCount ?? item.quantity ?? 0,
       isCancelled: item.isCancelled ?? Boolean((item.cancelAmount ?? 0) + (item.refundAmount ?? 0))
-    })) as LocalSalesItem[],
+    })).map(item=>(item.channelCode==='toss'||item.channelCode==='coupang')&&item.feeDeductedFromSales?recalculateSales(item):item) as LocalSalesItem[],
     ads: db.ads ?? [],
     errors: db.errors ?? []
   };
@@ -189,15 +224,16 @@ async function readDatabase(): Promise<LocalDatabase> {
   const corrections = await readPriceCorrections();
   db.items = applyPriceCorrections(db.items, corrections);
   db.items = applyManualClaims(db.items, await readManualClaims());
+  db.items = applyReviewExclusions(db.items,db.settlementReviews??[]);
   return db;
 }
 
 async function writeLocalDb(db: LocalDatabase) {
   // Keep original amounts in the source ledger; corrections are applied only when reading.
-  const stored = { ...db, items: db.items.map(restoreClaimSource).map(item => {
+  const stored = { ...db, items: db.items.map(restoreReviewSource).map(restoreClaimSource).map(item => {
     if (item.originalPaidAmount === undefined) return item;
     const { originalPaidAmount, priceRevision: _revision, priceHistory: _history, ...source } = item;
-    return { ...source, paidAmount: originalPaidAmount, netSales: item.isCancelled ? 0 : Math.max(0, originalPaidAmount - item.cancelAmount - item.refundAmount) };
+    return recalculateSales({ ...source, paidAmount: originalPaidAmount });
   }) };
   await writeLedger("sales", dbPath, stored);
 }
@@ -211,11 +247,13 @@ function adDedupeKey(row: ParsedAdRow) {
 }
 
 export async function commitLocalUpload(input: CommitLocalUploadInput): Promise<UploadSummary & { uploadId: string; fileDuplicate?: boolean; duplicateBreakdown?: { previousUpload: number; withinFile: number } }> {
+  if(cloudStorageEnabled()&&!hasCloudSnapshot())return withTargetedUpload(input,()=>commitUpload(input));
   return withLedgerMutation("sales", dbPath, () => commitUpload(input));
 }
 
 async function commitUpload(input: CommitLocalUploadInput): Promise<UploadSummary & { uploadId: string; fileDuplicate?: boolean; duplicateBreakdown?: { previousUpload: number; withinFile: number } }> {
   const db = await readLocalDb();
+  const totalRows=input.rows.length+input.errors.length+(input.excludedUnpaidRows??0);
   const channelName = channelLabels[input.channelCode];
   const dates = input.rows.map((row) => row.orderDate).sort();
   const salesDateFrom = dates[0] ?? null;
@@ -234,7 +272,7 @@ async function commitUpload(input: CommitLocalUploadInput): Promise<UploadSummar
     return {
       uploadId: existingFile.id,
       fileDuplicate: true,
-      totalRows: input.rows.length + input.errors.length,
+      totalRows,
       insertedRows: 0,
       duplicateRows: input.rows.length,
       duplicateBreakdown: { previousUpload: input.rows.length, withinFile: 0 },
@@ -305,8 +343,14 @@ async function commitUpload(input: CommitLocalUploadInput): Promise<UploadSummar
       db.items.splice(existingIndex, 1);
     }
 
-    const itemNetSales = row.isCancelled ? 0 : Math.max(0, row.paidAmount - row.cancelAmount - row.refundAmount);
+    const itemNetSales = recalculateSales(row).netSales;
     db.items.push({
+      ...(row.quantityUnknown ? { quantityUnknown: true } : {}),
+      ...(row.salesConfirmation ? {salesConfirmation:row.salesConfirmation} : {}),
+      ...(row.naverSalesBasis?{naverSalesBasis:row.naverSalesBasis,buyerPaidAmount:row.buyerPaidAmount}:{}),
+      ...(row.pointAmount?{pointAmount:row.pointAmount}:{}),
+      ...(row.feeDeductedFromSales?{feeDeductedFromSales:true,platformFeeRate:row.platformFeeRate}:{}),
+      ...(typeof row.discountIncludedInSales==='boolean'?{discountIncludedInSales:row.discountIncludedInSales}:{}),
       sourceItemId: row.sourceItemId,
       inflowPath: row.inflowPath,
       platformFee: row.platformFee,
@@ -345,6 +389,7 @@ async function commitUpload(input: CommitLocalUploadInput): Promise<UploadSummar
   }
 
   db.uploads.unshift({
+    ...(input.excludedUnpaidRows!==undefined?{excludedUnpaidRows:input.excludedUnpaidRows,excludedUnpaidOrders:input.excludedUnpaidOrders}:{}),
     id: uploadId,
     channelCode: input.channelCode,
     channelName,
@@ -358,7 +403,7 @@ async function commitUpload(input: CommitLocalUploadInput): Promise<UploadSummar
     duplicateAction: input.duplicateAction,
     headers: input.headers,
     mapping: input.mapping,
-    totalRows: input.rows.length + input.errors.length,
+    totalRows,
     insertedRows,
     duplicateRows,
     duplicateBreakdown,
@@ -371,7 +416,7 @@ async function commitUpload(input: CommitLocalUploadInput): Promise<UploadSummar
   db.errors.push(...incomingErrors);
   await writeLocalDb(db);
 
-  return { uploadId, totalRows: input.rows.length + input.errors.length, insertedRows, duplicateRows, duplicateBreakdown, errorRows: input.errors.length, grossSales, netSales };
+  return { uploadId, totalRows, insertedRows, duplicateRows, duplicateBreakdown, errorRows: input.errors.length, grossSales, netSales };
 }
 
 export async function commitLocalAdUpload(input: CommitLocalAdUploadInput) {

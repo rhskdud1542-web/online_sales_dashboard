@@ -32,5 +32,5 @@ export async function openUploadFile(file: File, password: string, requestedChan
     }
     detected.channelCode = requestedChannel;
   }
-  return { buffer, detected, fileHash: crypto.createHash("sha256").update(original).digest("hex") };
+  return { original, buffer, detected, fileHash: crypto.createHash("sha256").update(original).digest("hex") };
 }

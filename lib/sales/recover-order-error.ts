@@ -5,6 +5,7 @@ import { readProductMappings } from "@/lib/sales/product-mapping-store";
 import { commitLocalUpload, readLocalDb } from "@/lib/sales/local-store";
 import { PriceError } from "@/lib/sales/price-corrections";
 import { channelCodes, type ChannelCode } from "@/lib/types";
+import { selfmallPaymentReviewCode } from "./selfmall";
 
 export const recoveryHash = (uploadId: string, rowNumber: number) => `recovered-error:${uploadId}:${rowNumber}`;
 export async function recoverOrderError(input: unknown) {
@@ -15,6 +16,7 @@ export async function recoverOrderError(input: unknown) {
   const error = db.errors.find(row => row.id === value.errorId);
   const upload = error && db.uploads.find(row => row.id === error.uploadId && row.status !== "deleted");
   if (!error || !upload || !channelCodes.includes(error.channelCode as ChannelCode)) throw new PriceError("등록할 오류행을 찾을 수 없습니다.", 404);
+  if (error.errorCode === selfmallPaymentReviewCode) throw new PriceError("업로드 오류 상세에서 적립금 결제 완료를 주문 단위로 확인하세요.");
   const channel = error.channelCode as ChannelCode;
   const mapping = { ...detectColumnMapping(Object.keys(error.rawRow), channel), ...upload.mapping };
   // Validate the original row independently of the manually supplied payment total.

@@ -17,7 +17,8 @@ export function matchesClaimSearch(row: Pick<LocalSalesItem, "orderNo" | "source
   return values.some(value => normalize(value).includes(normalize(query)));
 }
 
-export function classifyClaim(row: Pick<LocalSalesItem, "orderStatus" | "isCancelled" | "cancelAmount" | "refundAmount" | "manualClaim">): { type: ClaimType; stage: ClaimStage } | null {
+export function classifyClaim(row: Pick<LocalSalesItem, "orderStatus" | "isCancelled" | "cancelAmount" | "refundAmount" | "manualClaim" | "reviewExclusion">): { type: ClaimType; stage: ClaimStage } | null {
+  if(row.reviewExclusion)return null;
   if (row.manualClaim) return { type: row.manualClaim.type, stage: row.manualClaim.state === "withdrawn" ? "withdrawn" : row.manualClaim.state === "pending" ? "pending" : row.manualClaim.type === "exchange" ? "exchange_completed" : "completed" };
   const status = row.orderStatus?.replace(/\s+/g, "") ?? "";
   if (!/취소|반품|교환|환불|클레임|주문무효/.test(status) && !row.isCancelled && !row.cancelAmount && !row.refundAmount) return null;

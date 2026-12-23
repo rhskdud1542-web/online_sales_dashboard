@@ -2,6 +2,7 @@ import path from "node:path";
 import { readLedger, writeLedger, withLedgerMutation } from "@/lib/storage/ledger";
 import type { LocalSalesItem } from "@/lib/sales/local-store";
 import { parsePaymentDate } from "@/lib/sales/parser";
+import { recalculateSales, customerPaidAmount } from './toss-fees';
 
 export type ManualClaimValues = { type: "cancel" | "return" | "exchange"; state: "pending" | "completed" | "withdrawn"; requestedDate: string; refundTotal: number; note: string };
 export type ManualClaim = ManualClaimValues & { itemId: string; revision: number; updatedAt: string; history: Array<ManualClaimValues & { revision: number; savedAt: string }> };
@@ -28,21 +29,22 @@ export function applyManualClaims(items: LocalSalesItem[], claims: ManualClaim[]
     const result = { ...item, claimBase, manualClaim: claim };
     if (claim.state !== "completed" || claim.type === "exchange") return result;
     // The entered amount is the cumulative total, not another refund to add on each save.
-    const total = Math.min(item.paidAmount, Math.max(item.cancelAmount + item.refundAmount, claim.refundTotal));
-    return { ...result, cancelAmount: item.cancelAmount, refundAmount: Math.max(0, total - item.cancelAmount),
-      isCancelled: item.isCancelled || (total > 0 && total >= item.paidAmount), netSales: item.isCancelled ? 0 : Math.max(0, item.paidAmount - total) };
+    const paid=customerPaidAmount(item);
+    const total = Math.min(paid, Math.max(item.cancelAmount + item.refundAmount, claim.refundTotal));
+    return recalculateSales({ ...result, cancelAmount: item.cancelAmount, refundAmount: Math.max(0, total - item.cancelAmount),
+      isCancelled: item.isCancelled || (total > 0 && total >= paid) });
   });
 }
 export function restoreClaimSource(item: LocalSalesItem): LocalSalesItem {
   const { manualClaim: _claim, claimBase, ...rest } = item;
   if (!claimBase) return rest;
-  return { ...rest, ...claimBase, netSales: claimBase.isCancelled ? 0 : Math.max(0, item.paidAmount - claimBase.cancelAmount - claimBase.refundAmount) };
+  return recalculateSales({ ...rest, ...claimBase });
 }
 export async function saveManualClaim(item: LocalSalesItem, input: unknown) {
   if (!input || typeof input !== "object") throw new ManualClaimError("입력값을 확인하세요.");
   const value = input as Record<string, unknown>;
   if (!["cancel", "return", "exchange"].includes(String(value.type)) || !["pending", "completed", "withdrawn"].includes(String(value.state)) || typeof value.requestedDate !== "string" || parsePaymentDate(value.requestedDate) !== value.requestedDate || value.requestedDate > new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul" }).format(new Date())) throw new ManualClaimError("유형, 처리 상태, 요청일을 확인하세요.");
-  if (typeof value.refundTotal !== "number" || !Number.isSafeInteger(value.refundTotal) || value.refundTotal < 0 || value.refundTotal > item.paidAmount || typeof value.note !== "string" || !value.note.trim() || value.note.length > 2000) throw new ManualClaimError("확정 환불금액 합계와 처리 메모를 확인하세요.");
+  if (typeof value.refundTotal !== "number" || !Number.isSafeInteger(value.refundTotal) || value.refundTotal < 0 || value.refundTotal > customerPaidAmount(item) || typeof value.note !== "string" || !value.note.trim() || value.note.length > 2000) throw new ManualClaimError("확정 환불금액 합계와 처리 메모를 확인하세요.");
   if ((value.state !== "completed" || value.type === "exchange") && value.refundTotal !== 0) throw new ManualClaimError("확정 환불금액은 취소·반품 완료 시에만 입력하세요.");
   const base = item.claimBase ?? item;
   if (value.state === "completed" && value.type !== "exchange" && value.refundTotal < base.cancelAmount + base.refundAmount) throw new ManualClaimError("원본의 취소·환불 합계보다 작게 입력할 수 없습니다.");

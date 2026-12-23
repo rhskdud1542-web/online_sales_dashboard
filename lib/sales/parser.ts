@@ -3,6 +3,9 @@ import * as XLSX from "xlsx";
 import { detectColumnMapping, isSalesDateColumn, salesDateLabel, missingRequiredFields, sampleFileHints } from "@/lib/sales/columns";
 import { inferRegion, parseDateToYmd, parseMoney, parseQuantity, text } from "@/lib/sales/normalize";
 import { inferPackCount, resolveProductName, type ProductMapping } from "@/lib/sales/products";
+import { selfmallColumns, selfmallMoney, selfmallOrderStates, selfmallPointInfo, selfmallPaymentReviewCode } from "./selfmall";
+import { tossBenefitColumn, tossAmountColumn, tossFeeRate, tossFee, coupangFeeRate, parseTossBenefitOverrides } from './toss-fees';
+import { naverSalesAmounts } from './naver-sales';
 import type { ChannelCode, ColumnMapping, ParsedSalesRow, RowValidationError, StandardField } from "@/lib/types";
 
 export interface ParsedWorkbook {
@@ -15,6 +18,8 @@ export interface ParsedWorkbook {
   totalRows: number;
   salesDateFrom: string | null;
   salesDateTo: string | null;
+  excludedUnpaidRows?: number;
+  excludedUnpaidOrders?: number;
 }
 
 type RawRow = Record<string, unknown>;
@@ -112,7 +117,7 @@ export function parseOrderNumberDate(value: unknown): string | null {
   return prefix ? parsePaymentDate(`${prefix[1]}-${prefix[2]}-${prefix[3]}`) : null;
 }
 
-export function parseSalesFile(buffer: Buffer, fileName: string, channelCode: ChannelCode, overrideMapping?: ColumnMapping, _salesDate?: string | null, productMappings: ProductMapping[] = []): ParsedWorkbook {
+export function parseSalesFile(buffer: Buffer, fileName: string, channelCode: ChannelCode, overrideMapping?: ColumnMapping, _salesDate?: string | null, productMappings: ProductMapping[] = [], confirmedSelfmallOrder?: string, benefitOverrides: Record<number, string> = {}): ParsedWorkbook {
   const fileHash = crypto.createHash("sha256").update(buffer).digest("hex");
   const rawRows = readSheetRows(buffer, fileName, channelCode);
   const headers = rawRows.length ? Object.keys(rawRows[0].rawRow) : [];
@@ -123,32 +128,72 @@ export function parseSalesFile(buffer: Buffer, fileName: string, channelCode: Ch
   if (mapping.orderDate && !isSalesDateColumn(mapping.orderDate, channelCode)) {
     mapping.orderDate = detectColumnMapping(headers, channelCode).orderDate;
   }
-  const missingFields = missingRequiredFields(mapping, channelCode);
+  const selfmall=channelCode==='selfmall'?selfmallColumns(headers):null;
+  if(selfmall){
+    mapping.orderNo=mapping.orderDate;
+    mapping.paidAmount=selfmall.columns.price;
+    mapping.listAmount=selfmall.columns.price;
+  }
+  if(channelCode==='toss')mapping.paidAmount=tossAmountColumn(headers);
+  const missingFields = [...new Set([...missingRequiredFields(mapping, channelCode),...(selfmall?.missing??[])])];
+  if(channelCode==='naver')missingFields.push(...naverSalesAmounts(Object.fromEntries(headers.map(header=>[header,0]))).missing);
+  const benefitColumn=channelCode==='toss'?tossBenefitColumn(headers):undefined;
+  const corrections = parseTossBenefitOverrides(benefitOverrides);
+  if (Object.keys(corrections).length && (channelCode !== 'toss' || !benefitColumn || Object.keys(corrections).some(row => !rawRows.some(source => source.rowNumber === Number(row))))) throw new Error('토스 원본 행과 받은 혜택 열을 확인하세요.');
+  if(channelCode==='toss'&&!benefitColumn)missingFields.push('받은혜택');
   const nowYmd = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul" }).format(new Date());
   const rows: ParsedSalesRow[] = [];
   const errors: RowValidationError[] = [];
+  const orderStates=selfmall?selfmallOrderStates(rawRows,mapping.orderNo,selfmall.columns):null;
+  let excludedUnpaidRows=0;
+  const excludedUnpaidOrders=new Set<string>();
 
-  rawRows.forEach(({ rawRow, rowNumber }) => {
+  rawRows.forEach(({ rawRow: originalRawRow, rowNumber }) => {
+    const rawRow = corrections[rowNumber] && benefitColumn ? { ...originalRawRow, [benefitColumn]: corrections[rowNumber], '수정 전 받은 혜택': originalRawRow[benefitColumn] ?? '' } : originalRawRow;
+    if(orderStates){
+      const key=orderStates.key({rawRow,rowNumber}),state=orderStates.states.get(key)!;
+      if(confirmedSelfmallOrder && key!==confirmedSelfmallOrder)return;
+      if(state.invalid || (state.zero && state.positive)){errors.push({rowNumber,code:'invalid_order_payment',message:'총 결제금액 또는 적립금 사용액이 올바르지 않습니다. 같은 주문의 결제 정보를 확인하세요.',rawRow});return;}
+      if(state.zero && state.unpaid){excludedUnpaidRows++;excludedUnpaidOrders.add(key);return;}
+      if(state.zero && !state.pointPayment && key!==confirmedSelfmallOrder){errors.push({rowNumber,code:selfmallPaymentReviewCode,message:`확인 필요 · 주문 ${key}: 총 결제금액이 0원이고 적립금 결제 근거가 없습니다.`,rawRow});return;}
+      if(confirmedSelfmallOrder && (!state.zero || state.pointPayment)){errors.push({rowNumber,code:'invalid_order_payment',message:'수동 확인이 필요한 0원 주문이 아닙니다.',rawRow});return;}
+    }
     const dateValue = get(rawRow, mapping, "orderDate");
     const orderDate = (channelCode === "selfmall" ? parseOrderNumberDate(dateValue) : parsePaymentDate(dateValue)) ?? "";
     const productName = text(get(rawRow, mapping, "productName")) ?? "";
     const optionName = text(get(rawRow, mapping, "optionName"));
     const quantity = parseQuantity(get(rawRow, mapping, "quantity"));
     const listAmount = parseMoney(get(rawRow, mapping, "listAmount"));
-    const discountAmount = parseMoney(get(rawRow, mapping, "discountAmount"));
+    let discountAmount = parseMoney(get(rawRow, mapping, "discountAmount"));
     const shippingFee = parseMoney(get(rawRow, mapping, "shippingFee"));
     let paidAmount = parseMoney(get(rawRow, mapping, "paidAmount"));
+    let pointAmount = 0;
     const cancelAmount = parseMoney(get(rawRow, mapping, "cancelAmount"));
     const refundAmount = parseMoney(get(rawRow, mapping, "refundAmount"));
     const orderStatus = text(get(rawRow, mapping, "orderStatus"));
     const isCancelled = isCancelledStatus(orderStatus);
     const region = inferRegion(text(get(rawRow, mapping, "region")));
-
-    if (channelCode === "selfmall" && Number.isFinite(paidAmount) && Number.isFinite(quantity)) {
-      paidAmount *= quantity;
+    const naver=channelCode==='naver'?naverSalesAmounts(rawRow):null;
+    if(naver){
+      if(!naver.valid){errors.push({rowNumber,code:'invalid_naver_sales_source',message:`네이버 매출 계산용 원본 금액을 확인하세요.${naver.missing.length?` 누락 열: ${naver.missing.join(', ')}`:' 할인액은 판매자 부담 할인액 이상이어야 하며, 세 금액은 0원 이상의 숫자여야 합니다.'}`,rawRow});return;}
+      paidAmount=naver.sales;discountAmount=naver.sellerDiscount;
     }
 
-    const effectiveCancelAmount = isCancelled && !cancelAmount && !refundAmount ? paidAmount : cancelAmount;
+    if (selfmall) {
+      const discounts=[selfmall.columns.additional,selfmall.columns.coupon,selfmall.columns.app];
+      const otherDiscount=discounts.reduce((sum,column)=>sum+(column?selfmallMoney(rawRow[column],true):Number.NaN),0);
+      paidAmount=selfmallMoney(get(rawRow,mapping,'listAmount'))*quantity;
+      const orderState=orderStates!.states.get(orderStates!.key({rawRow,rowNumber}))!;
+      pointAmount=orderState.zero && (confirmedSelfmallOrder || orderState.pointPayment) ? paidAmount-otherDiscount : selfmallPointInfo(rawRow,selfmall.columns,paidAmount,otherDiscount).amount;
+      discountAmount=otherDiscount+pointAmount;
+      const discountedSales=paidAmount-discountAmount;
+      if(!Number.isFinite(discountedSales)||discountedSales<0||pointAmount<0){
+        errors.push({rowNumber,code:Number.isFinite(discountedSales)?'negative_sales':'invalid_amount',message:'자사몰 상품금액과 할인금액을 확인하세요. 할인 후 금액은 0원 이상이어야 합니다.',rawRow});return;
+      }
+    }
+
+    // Naver's final product amount already includes source cancellations/refunds.
+    const effectiveCancelAmount = naver ? (isCancelled?paidAmount:0) : isCancelled && !cancelAmount && !refundAmount ? paidAmount : cancelAmount;
 
     const parsed: ParsedSalesRow = {
       orderDate,
@@ -163,7 +208,7 @@ export function parseSalesFile(buffer: Buffer, fileName: string, channelCode: Ch
       shippingFee: Number.isFinite(shippingFee) ? shippingFee : 0,
       paidAmount,
       cancelAmount: Number.isFinite(effectiveCancelAmount) ? effectiveCancelAmount : 0,
-      refundAmount: Number.isFinite(refundAmount) ? refundAmount : 0,
+      refundAmount: naver ? 0 : Number.isFinite(refundAmount) ? refundAmount : 0,
       isCancelled,
       orderStatus,
       buyerId: text(get(rawRow, mapping, "buyerId")),
@@ -172,6 +217,9 @@ export function parseSalesFile(buffer: Buffer, fileName: string, channelCode: Ch
       rawRow,
       sourceRowNumber: rowNumber
     };
+    if(selfmall){parsed.discountIncludedInSales=false;if(pointAmount)parsed.pointAmount=pointAmount;}
+    if(selfmall && confirmedSelfmallOrder)parsed.salesConfirmation={kind:'selfmall_points',sourceFile:fileName,sourceHash:fileHash,sourceRow:rowNumber,confirmedAt:new Date().toISOString(),reportingDate:orderDate};
+    if(naver){parsed.discountIncludedInSales=true;parsed.buyerPaidAmount=naver.buyerPaid;parsed.naverSalesBasis='seller_v1';}
 
     parsed.sourceItemId = text(rawRow[channelCode === "naver" ? "상품주문번호" : channelCode === "toss" ? "주문상품번호" : ""]);
     parsed.inflowPath = text(rawRow[channelCode === "naver" ? "주문 유입경로" : "유입경로"]);
@@ -186,6 +234,19 @@ export function parseSalesFile(buffer: Buffer, fileName: string, channelCode: Ch
       : null;
     parsed.expectedSettlement = text(rawRow["정산예정금액"]) !== null ? parseMoney(rawRow["정산예정금액"]) : null;
     if (parsed.expectedSettlement !== null && !Number.isFinite(parsed.expectedSettlement)) parsed.expectedSettlement = null;
+    if(channelCode==='coupang'){
+      parsed.platformFee=Number((paidAmount*coupangFeeRate).toFixed(6));
+      parsed.platformFeeRate=coupangFeeRate;
+      parsed.feeDeductedFromSales=true;
+    }
+    if(channelCode==='toss'){
+      const rate=tossFeeRate(benefitColumn?rawRow[benefitColumn]:undefined);
+      if(rate===null){errors.push({rowNumber,code:'unknown_toss_benefit',message:`토스 받은혜택을 확인하세요: ${text(benefitColumn?rawRow[benefitColumn]:undefined)??'값 없음'} (0% 혜택 / 6% 혜택 / 혜택 없음)`,rawRow});return;}
+      if(Number.isFinite(paidAmount)&&paidAmount<1000){errors.push({rowNumber,code:'invalid_toss_fee_base',message:'주문금액이 1,000원 미만입니다. 수수료 계산 기준을 확인하세요.',rawRow});return;}
+      parsed.platformFee=tossFee(paidAmount,rate);
+      parsed.platformFeeRate=rate;
+      parsed.feeDeductedFromSales=true;
+    }
 
     const rowErrors = validateRow(parsed, nowYmd, productMappings);
     if (rowErrors.length) errors.push(...rowErrors);
@@ -194,6 +255,7 @@ export function parseSalesFile(buffer: Buffer, fileName: string, channelCode: Ch
 
   const dates = rows.map((row) => row.orderDate).sort();
   return { headers, mapping, missingFields, rows, errors, fileHash, totalRows: rawRows.length,
+    ...(selfmall?{excludedUnpaidRows,excludedUnpaidOrders:excludedUnpaidOrders.size}:{}),
     salesDateFrom: dates[0] ?? null, salesDateTo: dates[dates.length - 1] ?? null };
 }
 

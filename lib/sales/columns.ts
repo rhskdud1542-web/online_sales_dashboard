@@ -62,7 +62,7 @@ export const channelMappings: Record<ChannelCode, ColumnMapping> = {
     optionName: "옵션정보",
     quantity: "수량",
     listAmount: "상품가격",
-    discountAmount: "최종 상품별 할인액",
+    discountAmount: "판매자 부담 할인액",
     shippingFee: "배송비 합계",
     paidAmount: "최종 상품별 총 주문금액",
     orderStatus: "주문상태",

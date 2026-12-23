@@ -1,8 +1,10 @@
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { readLedger, writeLedger, withLedgerMutation } from "@/lib/storage/ledger";
+import { recalculateSales } from './toss-fees';
 
 export interface PriceSource {
+  channelCode?:string;feeDeductedFromSales?:boolean;platformFeeRate?:number;platformFee?:number|null;
   id: string; paidAmount: number; cancelAmount: number; refundAmount: number; isCancelled: boolean;
   originalPaidAmount?: number; priceRevision?: number;
   claimBase?: { cancelAmount: number; refundAmount: number; isCancelled: boolean };
@@ -36,9 +38,8 @@ export function applyPriceCorrections<T extends PriceSource & { netSales: number
   return items.map(item => {
     const correction = byId.get(item.id);
     if (!correction || correction.sourceFingerprint !== priceFingerprint(item)) return item;
-    return { ...item, originalPaidAmount: correction.originalPaidAmount, paidAmount: correction.paidAmount,
-      priceRevision: correction.revision, priceHistory: correction.history,
-      netSales: item.isCancelled ? 0 : Math.max(0, correction.paidAmount - item.cancelAmount - item.refundAmount) };
+    return recalculateSales({ ...item, originalPaidAmount: correction.originalPaidAmount, paidAmount: correction.paidAmount,
+      priceRevision: correction.revision, priceHistory: correction.history });
   });
 }
 export async function savePriceCorrection(item: PriceSource, input: unknown) {
@@ -48,6 +49,7 @@ export async function savePriceCorrection(item: PriceSource, input: unknown) {
   if (typeof value.reason !== "string" || !value.reason.trim() || value.reason.length > 1000) throw new PriceError("수정 사유를 1~1,000자로 입력하세요.");
   if (!item.isCancelled && value.paidAmount < item.cancelAmount + item.refundAmount) throw new PriceError("결제금액이 취소·환불 합계보다 작습니다. 취소·환불 내역을 먼저 확인하세요.");
   const paidAmount = value.paidAmount, reason = value.reason.trim();
+  if(item.channelCode==='toss'&&item.feeDeductedFromSales&&paidAmount<1000)throw new PriceError('토스 수수료 계산 대상 주문금액은 1,000원 이상으로 입력하세요.');
   return withLedgerMutation("price_corrections", file, async () => {
     const corrections = await readPriceCorrections();
     const index = corrections.findIndex(row => row.itemId === item.id);
