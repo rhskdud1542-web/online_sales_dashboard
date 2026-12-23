@@ -1,12 +1,22 @@
 import { NextResponse } from "next/server";
-import { readLocalDb } from "@/lib/sales/local-store";
-import { uploadErrorCounts } from "@/lib/sales/error-status";
+import { readLocalDb, type LocalUpload } from "@/lib/sales/local-store";
+import { allUploadErrorCounts } from "@/lib/sales/error-status";
+import { readCloudRows } from "@/lib/storage/cloud-transfer";
+import { cloudStorageEnabled } from "@/lib/storage/mode";
+import { getSupabaseAdmin } from "@/lib/supabase/server";
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const db = await readLocalDb();
+    if (new URL(request.url).searchParams.get("details") === "errors") {
+      return NextResponse.json({ counts: Object.fromEntries(allUploadErrorCounts(await readLocalDb())) });
+    }
+    const uploads = cloudStorageEnabled()
+      ? (await readCloudRows(getSupabaseAdmin(), "hoonjang_uploads", {
+          select: ["id", "createdAt", "salesDate", "salesDateFrom", "salesDateTo", "fileName", "totalRows", "insertedRows", "duplicateRows", "duplicateBreakdown", "errorRows", "grossSales", "netSales", "status", "fileNote", "channelName"].map((key) => `${key}:payload->${key}`).join(",")
+        })) as unknown as LocalUpload[]
+      : (await readLocalDb()).uploads;
     return NextResponse.json({
-      uploads: db.uploads
+      uploads: uploads
         .filter((upload) => upload.status !== "deleted")
         .map((upload) => ({
           id: upload.id,
@@ -20,7 +30,6 @@ export async function GET() {
           duplicate_rows: upload.duplicateRows,
           duplicate_breakdown: upload.duplicateBreakdown ?? null,
           error_rows: upload.errorRows,
-          error_counts: uploadErrorCounts(db, upload.id),
           gross_sales: upload.grossSales,
           net_sales: upload.netSales,
           status: upload.status,

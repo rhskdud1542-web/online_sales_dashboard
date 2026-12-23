@@ -7,6 +7,7 @@ import { readProductMappings } from "@/lib/sales/product-mapping-store";
 import { commitLocalUpload, type DuplicateAction, type UploadMode } from "@/lib/sales/local-store";
 import { channelCodes } from "@/lib/types";
 import { cloudStorageEnabled } from "@/lib/storage/mode";
+import { saveOriginalUpload } from "@/lib/sales/original-archive";
 
 const inputDir = path.join(process.cwd(), "work", "input-files");
 
@@ -85,6 +86,12 @@ export async function POST(request: Request) {
         continue;
       }
 
+      try {
+        await saveOriginalUpload(parsed.fileHash, buffer);
+      } catch (error) {
+        results.push({ fileName, status: "failed", error: error instanceof Error ? error.message : "원본 보관에 실패했습니다.", detected });
+        continue;
+      }
       const summary = await commitLocalUpload({
         channelCode,
         salesDate,
@@ -96,9 +103,13 @@ export async function POST(request: Request) {
         mapping: parsed.mapping,
         headers: parsed.headers,
         rows: parsed.rows,
-        errors: parsed.errors
+        errors: parsed.errors,
+        excludedUnpaidRows:parsed.excludedUnpaidRows,
+        excludedUnpaidOrders:parsed.excludedUnpaidOrders
       });
       results.push({ fileName, status: "completed", kind: "orders", channelCode, detected, ...summary,
+        originalArchived: true,
+        excludedUnpaidRows:parsed.excludedUnpaidRows,excludedUnpaidOrders:parsed.excludedUnpaidOrders,
         salesDateFrom: parsed.salesDateFrom, salesDateTo: parsed.salesDateTo });
     }
 

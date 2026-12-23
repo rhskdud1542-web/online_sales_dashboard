@@ -13,7 +13,7 @@ import { formatWon } from "@/lib/utils";
 import { UploadErrorDetails, type UploadErrorDetail } from "@/components/upload-error-details";
 
 const platforms: ChannelCode[] = ["naver", "coupang", "ebay", "talkstore", "toss", "selfmall"];
-type Entry = { file: File; channel: ChannelCode; password: string; mapping?: ColumnMapping; saved?: boolean };
+type Entry = { file: File; channel: ChannelCode; password: string; mapping?: ColumnMapping; saved?: boolean; tossBenefitOverrides?: Record<number, string> };
 type Preview = {
   fileName: string; headers: string[]; mapping: ColumnMapping; missingFields: string[];
   totalRows: number; validRows: number; errorRows: number; cancelledRows?: number;
@@ -21,8 +21,9 @@ type Preview = {
   salesDateFrom?: string | null; salesDateTo?: string | null;
   platformFee?: number; feeRows?: number; expectedSettlement?: number; settlementRows?: number;
   error?: string; errors: UploadErrorDetail[];
+  excludedUnpaidRows?: number; excludedUnpaidOrders?: number; paymentReviewRows?: number;
 };
-type Result = { uploadId?: string; fileDuplicate?: boolean; fileName: string; status: string; insertedRows?: number; duplicateRows?: number; duplicateBreakdown?: { previousUpload: number; withinFile: number }; errorRows?: number; netSales?: number; error?: string; missingFields?: string[]; salesDateFrom?: string | null; salesDateTo?: string | null };
+type Result = { uploadId?: string; fileDuplicate?: boolean; fileName: string; status: string; insertedRows?: number; duplicateRows?: number; duplicateBreakdown?: { previousUpload: number; withinFile: number }; errorRows?: number; netSales?: number; error?: string; missingFields?: string[]; salesDateFrom?: string | null; salesDateTo?: string | null; excludedUnpaidRows?: number; excludedUnpaidOrders?: number; originalArchived?: boolean };
 
 export default function UploadPage() {
   const [platform, setPlatform] = useState<ChannelCode>("naver");
@@ -81,6 +82,7 @@ export default function UploadPage() {
     data.set("channelCodes", JSON.stringify(entries.map((entry) => entry.channel)));
     data.set("passwords", JSON.stringify(entries.map((entry) => entry.password)));
     data.set("mappings", JSON.stringify(entries.map((entry) => entry.mapping ?? null)));
+    data.set('tossBenefitOverrides', JSON.stringify(entries.map(entry => entry.tossBenefitOverrides ?? {})));
     data.set("duplicateAction", duplicateAction);
     data.set("mode", "append");
     data.set("fileNote", fileNote);
@@ -158,6 +160,7 @@ export default function UploadPage() {
       {message && <p role="alert" className="mt-5 rounded-md border border-red-200 bg-red-50 p-4 text-sm text-red-700">{message}</p>}
       {results.filter(result => result.uploadId && (result.errorRows ?? 0) > 0).map(result => <Link key={result.uploadId} className="mt-4 block break-all text-sm text-red-700 underline" href={`/uploads/${result.uploadId}/errors`}>{result.fileName} · 오류 {result.errorRows}행 상세 보기</Link>)}
       {results.length > 0 && <section className="mt-6" aria-label="업로드 결과">
+        {results.filter(result=>(result.excludedUnpaidRows??0)>0).map((result,index)=><p key={`unpaid-${index}`} className="mb-3 text-sm text-gray-600">{result.fileName} · 미결제 제외 {result.excludedUnpaidOrders}주문 · {result.excludedUnpaidRows}행</p>)}
         {results.map((result, index) => result.duplicateBreakdown && <p key={index} className="mb-3 break-words text-sm text-gray-600">{result.fileName} · {result.fileDuplicate ? "중복 업로드 · 동일 파일이라 재등록하지 않았습니다." : `이전 파일에 등록된 주문 ${result.duplicateBreakdown.previousUpload}행 · 파일 내부 행은 제외하지 않음`}</p>)}
         <div role="status" aria-live="polite" className={`rounded-md border p-4 ${finished ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "border-amber-200 bg-amber-50 text-amber-900"}`}>
           <h2 className="font-semibold">{savedRows > 0 ? finished ? "매출 저장 완료" : "일부 데이터 저장 · 확인 필요" : finished && duplicateRows > 0 ? "이미 등록된 데이터 · 새로 저장된 매출 없음" : "저장된 데이터 없음 · 확인 필요"}</h2>
@@ -170,15 +173,18 @@ export default function UploadPage() {
           </dl>
           {(savedRows > 0 || duplicateRows > 0) && resultDate && <Link className="inline-flex items-center gap-2 text-sm font-semibold underline underline-offset-4" href={`/?period=custom&from=${resultDate}&to=${resultDateTo}`}>{resultPeriod} 대시보드 보기<ArrowRight className="h-4 w-4" /></Link>}
         </div>
-        <div className="mt-4 overflow-x-auto"><Table><thead><tr><Th>파일</Th><Th>상태</Th><Th>저장</Th><Th>중복 제외</Th><Th>오류</Th><Th>이번 처리 매출</Th></tr></thead><tbody>{results.map((result, index) => <tr key={index}><Td>{result.fileName}</Td><Td>{result.status === "completed" ? (result.errorRows ?? 0) > 0 ? "오류 행 제외 처리" : (result.insertedRows ?? 0) > 0 ? "저장 완료" : "중복 제외 · 신규 등록 없음" : result.error || result.missingFields?.join(", ") || "저장 실패"}</Td><Td>{result.insertedRows ?? 0}</Td><Td>{result.duplicateRows ?? 0}</Td><Td>{result.errorRows ?? 0}</Td><Td>{formatWon(result.netSales ?? 0)}</Td></tr>)}</tbody></Table></div>
+        <div className="mt-4 overflow-x-auto"><Table><thead><tr><Th>파일</Th><Th>상태</Th><Th>저장</Th><Th>중복 제외</Th><Th>오류</Th><Th>이번 처리 매출</Th></tr></thead><tbody>{results.map((result, index) => <tr key={index}><Td>{result.fileName}{result.originalArchived && <span className="mt-1 block text-xs text-emerald-700">원본 보관 완료</span>}</Td><Td>{result.status === "completed" ? (result.errorRows ?? 0) > 0 ? "오류 행 제외 처리" : (result.insertedRows ?? 0) > 0 ? "저장 완료" : "중복 제외 · 신규 등록 없음" : result.error || result.missingFields?.join(", ") || "저장 실패"}</Td><Td>{result.insertedRows ?? 0}</Td><Td>{result.duplicateRows ?? 0}</Td><Td>{result.errorRows ?? 0}</Td><Td>{formatWon(result.netSales ?? 0)}</Td></tr>)}</tbody></Table></div>
       </section>}
       <div className="mt-8 space-y-6">
         {previews.map((item, index) => <section key={index} className="min-w-0 border-t pt-5">
           <h2 className="break-all font-semibold">{item.fileName}</h2>
           {item.error ? <p role="alert" className="mt-3 text-sm text-red-700">{item.error}</p> : <>
             <div className="my-4 flex flex-wrap gap-x-6 gap-y-2 text-sm [&>span]:whitespace-nowrap"><span>전체 {item.totalRows}행</span><span>정상 {item.validRows}행</span><span>취소·반품 {item.cancelledRows ?? 0}행</span><span>오류 {item.errorRows}행</span><span>순매출 {formatWon(item.netSales ?? 0)}</span></div>
-            <div className="mb-4 flex flex-wrap gap-5 text-sm text-gray-600"><span>{salesDateLabel(entries[index]?.channel)} {item.salesDateFrom ? item.salesDateFrom === item.salesDateTo ? item.salesDateFrom : `${item.salesDateFrom} ~ ${item.salesDateTo}` : "확인 필요"}</span><span>원본 수수료 {item.feeRows ? `${formatWon(item.platformFee ?? 0)} (${item.feeRows}행)` : "자료 없음"}</span><span>원본 정산예정금액 {item.settlementRows ? `${formatWon(item.expectedSettlement ?? 0)} (${item.settlementRows}행)` : "자료 없음"}</span></div>
+            {(item.excludedUnpaidRows??0)>0&&<p className="mb-4 text-sm text-gray-600">미결제 제외 {item.excludedUnpaidOrders}주문 · {item.excludedUnpaidRows}행</p>}
+            {(item.paymentReviewRows??0)>0&&<p className="mb-4 text-sm text-amber-800">0원 주문 확인 필요 · {item.paymentReviewRows}행</p>}
+            <div className="mb-4 flex flex-wrap gap-5 text-sm text-gray-600"><span>{salesDateLabel(entries[index]?.channel)} {item.salesDateFrom ? item.salesDateFrom === item.salesDateTo ? item.salesDateFrom : `${item.salesDateFrom} ~ ${item.salesDateTo}` : "확인 필요"}</span><span>{entries[index]?.channel==='toss'?'혜택별 계산 수수료':entries[index]?.channel==='coupang'?'계산 수수료 (11.66%)':'원본 수수료'} {item.feeRows ? `${formatWon(item.platformFee ?? 0)} (${item.feeRows}행)` : "자료 없음"}</span><span>원본 정산예정금액 {item.settlementRows ? `${formatWon(item.expectedSettlement ?? 0)} (${item.settlementRows}행)` : "자료 없음"}</span></div>
             {item.missingFields.length > 0 && <p role="alert" className="mb-3 text-sm text-red-700">필수 열 누락: {item.missingFields.join(", ")}</p>}
+            {entries[index]?.channel === 'toss' && item.errors.some(error => error.code === 'unknown_toss_benefit') && <section className="my-4 border-y py-3" aria-label="토스 혜택 수정"><h3 className="mb-3 text-sm font-semibold">받은 혜택 확인</h3><div className="space-y-3">{item.errors.filter(error => error.code === 'unknown_toss_benefit').map(error => <label key={error.rowNumber} className="grid gap-2 text-sm sm:grid-cols-[minmax(0,1fr)_220px]"><span>{error.rowNumber}행 · 주문 {String(error.rawRow?.['주문번호'] ?? '')}</span><Select aria-label={`${error.rowNumber}행 받은 혜택`} disabled={!!loading} value={entries[index]?.tossBenefitOverrides?.[error.rowNumber] ?? ''} onChange={event => { const benefit = event.target.value; setEntries(current => current.map((entry, i) => { if (i !== index) return entry; const changes = { ...entry.tossBenefitOverrides }; if (benefit) changes[error.rowNumber] = benefit; else delete changes[error.rowNumber]; return { ...entry, tossBenefitOverrides: changes }; })); invalidate(); }}><option value="">직접 선택</option><option value="0% 혜택">0% 혜택 · 수수료 3.3%</option><option value="6% 혜택">6% 혜택 · 수수료 9.9%</option><option value="혜택 없음">혜택 없음 · 수수료 12.1%</option></Select></label>)}</div><Button className="mt-3" variant="outline" disabled={!!loading} onClick={() => void run('preview')}>다시 검증</Button></section>}
             <details><summary className="cursor-pointer text-sm text-blue-700">컬럼 매핑</summary><div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{(Object.keys(canonicalLabels) as StandardField[]).map((field) => <label key={field} className="space-y-1 text-xs">{field === "orderDate" ? salesDateLabel(entries[index]?.channel) : canonicalLabels[field]}<Select disabled={!!loading} value={entries[index]?.mapping?.[field] ?? ""} onChange={(event) => { const column = event.target.value; setEntries((current) => current.map((entry, i) => i === index ? { ...entry, mapping: { ...entry.mapping, [field]: column } } : entry)); invalidate(); }}><option value="">매핑 없음</option>{item.headers.filter((header) => field !== "orderDate" || isSalesDateColumn(header, entries[index]?.channel)).map((header) => <option key={header} value={header}>{header}</option>)}</Select></label>)}</div></details>
             {item.errors.length > 0 && <details className="mt-4" id={`preview-errors-${index}`}><summary className="cursor-pointer text-sm font-medium text-red-700">오류 {item.errorRows}행 상세 보기</summary><div className="mt-3"><UploadErrorDetails errors={item.errors} channel={entries[index]?.channel} />{item.errors.length >= 20 && <p className="mt-3 text-xs text-gray-500">미리보기는 최대 20개 오류 항목을 표시합니다. 저장 후 업로드 내역에서 전체 오류를 확인할 수 있습니다.</p>}</div></details>}
           </>}

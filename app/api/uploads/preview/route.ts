@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { openUploadFile } from "@/lib/sales/upload-file";
 import { parseSalesFile } from "@/lib/sales/parser";
 import { readProductMappings } from "@/lib/sales/product-mapping-store";
+import { parseTossBenefitOverrides } from "@/lib/sales/toss-fees";
+import { recalculateSales } from '@/lib/sales/toss-fees';
 import { channelCodes, type ChannelCode, type ColumnMapping } from "@/lib/types";
 
 export async function POST(request: Request) {
@@ -21,6 +23,7 @@ export async function POST(request: Request) {
   const mapping = mappingRaw ? (JSON.parse(String(mappingRaw)) as ColumnMapping) : undefined;
   const mappings = JSON.parse(String(formData.get("mappings") || "[]")) as Array<ColumnMapping | undefined>;
   const passwords = JSON.parse(String(formData.get("passwords") || "[]")) as string[];
+  const benefitOverrides = JSON.parse(String(formData.get('tossBenefitOverrides') || '[]')) as unknown[];
   const { mappings: productMappings } = await readProductMappings();
   const previews = await Promise.all(
     files.map(async (file, index) => {
@@ -68,7 +71,7 @@ export async function POST(request: Request) {
         };
       }
 
-      const parsed = parseSalesFile(buffer, file.name, fileChannelCode, mappings[index] ?? mapping, String(formData.get("salesDate") || "") || null, productMappings);
+      const parsed = parseSalesFile(buffer, file.name, fileChannelCode, mappings[index] ?? mapping, String(formData.get("salesDate") || "") || null, productMappings, undefined, parseTossBenefitOverrides(benefitOverrides[index]));
       const activeRows = parsed.rows.filter((row) => !row.isCancelled);
       return {
         kind: "orders",
@@ -80,10 +83,13 @@ export async function POST(request: Request) {
         mapping: parsed.mapping,
         missingFields: parsed.missingFields,
         totalRows: parsed.totalRows,
+        excludedUnpaidRows: parsed.excludedUnpaidRows,
+        excludedUnpaidOrders: parsed.excludedUnpaidOrders,
+        paymentReviewRows: parsed.errors.filter(error => error.code === 'selfmall_payment_review').length,
         validRows: parsed.rows.length,
         errorRows: new Set(parsed.errors.map((error) => error.rowNumber)).size,
         grossSales: activeRows.reduce((sum, row) => sum + row.paidAmount, 0),
-        netSales: activeRows.reduce((sum, row) => sum + row.paidAmount - row.cancelAmount - row.refundAmount, 0),
+        netSales: activeRows.reduce((sum, row) => sum + ((row.channelCode==='toss'||row.channelCode==='coupang')&&row.feeDeductedFromSales?recalculateSales(row).netSales:row.paidAmount-row.cancelAmount-row.refundAmount), 0),
         cancelledRows: parsed.rows.length - activeRows.length,
         feeRows: activeRows.filter((row) => row.platformFee != null).length,
         platformFee: activeRows.reduce((sum, row) => sum + (row.platformFee ?? 0), 0),

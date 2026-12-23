@@ -5,6 +5,7 @@ import { channelCodes, type ChannelCode } from "@/lib/types";
 import { detectColumnMapping } from "@/lib/sales/columns";
 import { recoverOrderError, recoveryHash } from "@/lib/sales/recover-order-error";
 import { StorageConflictError } from "@/lib/storage/ledger";
+import { selfmallPaymentReviewCode } from "@/lib/sales/selfmall";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -23,7 +24,7 @@ export async function GET(request: Request) {
       .sort((a, b) => b.orderDate.localeCompare(a.orderDate) || a.id.localeCompare(b.id));
     const seen = new Set<string>();
     const errors = db.errors.flatMap(error => {
-      if (error.channelCode !== channel || !db.uploads.some(upload => upload.id === error.uploadId && upload.status !== "deleted")) return [];
+      if (error.errorCode === selfmallPaymentReviewCode || error.channelCode !== channel || !db.uploads.some(upload => upload.id === error.uploadId && upload.status !== "deleted")) return [];
       const mapping = detectColumnMapping(Object.keys(error.rawRow), channel as ChannelCode);
       if (String(error.rawRow[mapping.productName ?? ""] ?? "").trim() !== name.trim() || String(error.rawRow[mapping.optionName ?? ""] ?? "").trim() !== option.trim()) return [];
       const key = recoveryHash(error.uploadId, error.rowNumber);
@@ -33,7 +34,7 @@ export async function GET(request: Request) {
     });
     return NextResponse.json({ errors, total: rows.length, page, orders: rows.slice((page - 1) * 30, page * 30).map(row => ({
       id: row.id, date: row.orderDate, orderNo: row.orderNo, sourceItemId: row.sourceItemId ?? null,
-      quantity: row.quantity, paidAmount: row.paidAmount, originalPaidAmount: row.originalPaidAmount ?? row.paidAmount,
+      quantity: row.quantityUnknown ? '미확인' : row.quantity, paidAmount: row.paidAmount, originalPaidAmount: row.originalPaidAmount ?? row.paidAmount,
       netSales: row.netSales, cancelAmount: row.cancelAmount, refundAmount: row.refundAmount,
       orderStatus: row.orderStatus, isCancelled: row.isCancelled, revision: row.priceRevision ?? 0, history: row.priceHistory ?? []
     })) });

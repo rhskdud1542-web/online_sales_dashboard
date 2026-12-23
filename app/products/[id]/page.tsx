@@ -9,7 +9,7 @@ import { formatPercent, formatWon } from "@/lib/utils";
 
 type ProductAnalytics = {
   productName: string | null;
-  kpi: { grossSales: number; netSales: number; quantity: number; averageOrderValue: number; cancelRefundAmount: number; netSalesChangeRate: number | null };
+  kpi: { grossSales: number; netSales: number; quantity: number; unknownQuantityRows?: number; averageOrderValue: number; cancelRefundAmount: number; netSalesChangeRate: number | null };
   trend: Array<Record<string, number | string | null>>;
   channels: Array<Record<string, number | string | null>>;
   products: Array<Record<string, number | string | null>>;
@@ -43,7 +43,7 @@ function ProductDetailContent() {
           <div className="grid gap-3 md:grid-cols-5">
             <Card><CardContent className="p-4"><p className="text-xs text-slate-500">총매출</p><p className="mt-2 text-xl font-bold">{formatWon(data.kpi.grossSales)}</p></CardContent></Card>
             <Card><CardContent className="p-4"><p className="text-xs text-slate-500">순매출</p><p className="mt-2 text-xl font-bold">{formatWon(data.kpi.netSales)}</p></CardContent></Card>
-            <Card><CardContent className="p-4"><p className="text-xs text-slate-500">판매수량</p><p className="mt-2 text-xl font-bold">{data.kpi.quantity.toLocaleString("ko-KR")}개</p></CardContent></Card>
+            <Card><CardContent className="p-4"><p className="text-xs text-slate-500">판매수량</p><p className="mt-2 text-xl font-bold">{data.kpi.quantity.toLocaleString("ko-KR")}개</p>{!!data.kpi.unknownQuantityRows&&<p className="mt-1 text-xs text-amber-700">수량 미확인 {data.kpi.unknownQuantityRows}건 별도</p>}</CardContent></Card>
             <Card><CardContent className="p-4"><p className="text-xs text-slate-500">평균 판매단가</p><p className="mt-2 text-xl font-bold">{formatWon(data.kpi.averageOrderValue)}</p></CardContent></Card>
             <Card><CardContent className="p-4"><p className="text-xs text-slate-500">이전 대비</p><p className="mt-2 text-xl font-bold">{formatPercent(data.kpi.netSalesChangeRate)}</p></CardContent></Card>
           </div>

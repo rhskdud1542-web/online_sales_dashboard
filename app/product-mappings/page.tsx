@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { History, Pencil, Plus, Save, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, History, Pencil, Plus, Save, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
@@ -28,6 +28,8 @@ export default function ProductMappingsPage() {
   const [search, setSearch] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [history, setHistory] = useState<Candidate | null>(null);
+  const [page, setPage] = useState(1);
+  useEffect(() => { setPage(1); }, [channel, status, search]);
   async function load(prefill = false) {
     setLoading(true); setError("");
     try {
@@ -67,8 +69,10 @@ export default function ProductMappingsPage() {
     } catch (err) { setError(err instanceof Error ? err.message : "저장하지 못했습니다."); }
     finally { setSaving(false); }
   }
-  const visible = data.candidates.filter(row => (!channel || row.channelCode === channel) && (!status || row.status === status) && `${row.originalName} ${row.optionName} ${row.productName}`.toLowerCase().includes(search.toLowerCase()))
-    .sort((a, b) => Number(b.status === "unmapped") - Number(a.status === "unmapped") || a.originalName.localeCompare(b.originalName, "ko"));
+  const sorted = useMemo(() => [...data.candidates].sort((a, b) => Number(b.status === "unmapped") - Number(a.status === "unmapped") || a.originalName.localeCompare(b.originalName, "ko")), [data.candidates]);
+  const filtered = useMemo(() => sorted.filter(row => (!channel || row.channelCode === channel) && (!status || row.status === status) && `${row.originalName} ${row.optionName} ${row.productName}`.toLowerCase().includes(search.toLowerCase())), [sorted, channel, status, search]);
+  const pages = Math.max(1, Math.ceil(filtered.length / 50)), currentPage = Math.min(page, pages);
+  const visible = filtered.slice((currentPage - 1) * 50, currentPage * 50);
   const historyRows = history ? data.history.filter(row => row.channelCode === history.channelCode && row.originalName === history.originalName && row.optionName === history.optionName).slice().reverse() : [];
   return <div className="mx-auto max-w-7xl p-4 lg:p-8">
     <div className="mb-6 flex flex-wrap items-center justify-between gap-3"><h1 className="text-2xl font-bold">상품 매핑</h1><Button disabled={loading || saving} onClick={() => { setDraft({ channelCode: "naver", originalName: "", optionName: "", productName: "", expectedUpdatedAt: null, editing: false }); setError(""); setNotice(""); }}><Plus className="h-4 w-4" />매핑 등록</Button></div>
@@ -92,6 +96,7 @@ export default function ProductMappingsPage() {
     {loading ? <LoadingState /> : <>
       <dl className="mb-6 grid gap-3 sm:grid-cols-3">{[["원본 상품·옵션", data.candidates.length], ["미인식", data.candidates.filter(row => row.status === "unmapped").length], ["직접 연결", data.mappings.length]].map(([label, count]) => <div key={label} className="rounded-md border bg-white p-4"><dt className="text-xs text-gray-500">{label}</dt><dd className="mt-2 text-2xl font-bold">{Number(count).toLocaleString("ko-KR")}개</dd></div>)}</dl>
       <div className="overflow-x-auto"><Table><thead><tr><Th>플랫폼</Th><Th>원본 상품명</Th><Th>옵션명</Th><Th>연결 메뉴</Th><Th>상태</Th><Th>저장 행</Th><Th>오류 기록</Th><Th>관리</Th></tr></thead><tbody>{visible.length ? visible.map((row, index) => <tr key={JSON.stringify([row.channelCode, row.originalName, row.optionName])}><Td>{channelLabels[row.channelCode]}</Td><Td className="min-w-48 max-w-96 break-words">{row.originalName}</Td><Td className="min-w-32 max-w-64 break-words">{row.optionName || "-"}</Td><Td>{row.productName || "미연결"}</Td><Td className={row.status === "unmapped" ? "text-amber-700" : ""}>{labels[row.status]}</Td><Td>{row.savedRows}</Td><Td>{row.errorRows}</Td><Td><div className="flex gap-1"><Button size="icon" variant="ghost" title="매핑 수정" aria-label={`${index + 1}번 상품 매핑 수정`} onClick={() => edit(row)}><Pencil className="h-4 w-4" /></Button><Button size="icon" variant="ghost" title="변경 이력" aria-label={`${index + 1}번 상품 변경 이력`} onClick={() => setHistory(row)}><History className="h-4 w-4" /></Button></div></Td></tr>) : <tr><Td colSpan={8} className="py-8 text-center text-gray-500">해당하는 상품이 없습니다.</Td></tr>}</tbody></Table></div>
+      <div className="mt-4 flex items-center justify-between gap-3 text-sm"><span>{filtered.length.toLocaleString('ko-KR')}개 · {currentPage} / {pages}페이지</span>{pages > 1 && <div className="flex gap-1"><Button variant="outline" size="icon" title="이전 페이지" aria-label="매핑 이전 페이지" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}><ChevronLeft className="h-4 w-4" /></Button><Button variant="outline" size="icon" title="다음 페이지" aria-label="매핑 다음 페이지" disabled={currentPage >= pages} onClick={() => setPage(currentPage + 1)}><ChevronRight className="h-4 w-4" /></Button></div>}</div>
       {history && <section className="mt-6 border-t pt-5" aria-label="매핑 변경 이력"><div className="mb-3 flex items-center justify-between"><h2 className="font-semibold">변경 이력 · {history.originalName}</h2><Button size="icon" variant="ghost" aria-label="이력 닫기" onClick={() => setHistory(null)}><X className="h-4 w-4" /></Button></div><Table><thead><tr><Th>저장 일시</Th><Th>연결 메뉴</Th></tr></thead><tbody>{historyRows.length ? historyRows.map(row => <tr key={row.updatedAt}><Td>{new Date(row.updatedAt).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" })}</Td><Td>{row.productName}</Td></tr>) : <tr><Td colSpan={2}>직접 수정한 이력이 없습니다.</Td></tr>}</tbody></Table></section>}
       <Link className="mt-6 inline-block text-sm text-blue-700 underline" href="/upload">파일 업로드</Link>
     </>}

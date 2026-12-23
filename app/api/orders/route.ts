@@ -17,7 +17,7 @@ export async function GET(request: Request) {
         product_name: item.productName,
         original_product_name: item.originalProductName ?? item.productName,
         option_name: item.optionName,
-        quantity: item.quantity,
+        quantity: item.quantityUnknown ? '미확인' : item.quantity,
         paid_amount: item.paidAmount,
         discount_amount: item.discountAmount,
         cancel_amount: item.cancelAmount,

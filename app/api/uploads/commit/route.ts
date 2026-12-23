@@ -4,6 +4,8 @@ import { parseSalesFile } from "@/lib/sales/parser";
 import { readProductMappings } from "@/lib/sales/product-mapping-store";
 import { commitLocalUpload, type DuplicateAction, type UploadMode } from "@/lib/sales/local-store";
 import { channelCodes, type ChannelCode, type ColumnMapping } from "@/lib/types";
+import { saveOriginalUpload } from "@/lib/sales/original-archive";
+import { parseTossBenefitOverrides } from "@/lib/sales/toss-fees";
 
 export async function POST(request: Request) {
   try {
@@ -20,6 +22,7 @@ export async function POST(request: Request) {
     const mapping = formData.get("mapping") ? (JSON.parse(String(formData.get("mapping"))) as ColumnMapping) : undefined;
     const mappings = JSON.parse(String(formData.get("mappings") || "[]")) as Array<ColumnMapping | undefined>;
     const passwords = JSON.parse(String(formData.get("passwords") || "[]")) as string[];
+    const benefitOverrides = JSON.parse(String(formData.get('tossBenefitOverrides') || '[]')) as unknown[];
 
     if (files.length === 0) {
       return NextResponse.json({ error: "업로드할 파일이 없습니다." }, { status: 400 });
@@ -30,7 +33,7 @@ export async function POST(request: Request) {
 
     for (const [index, file] of files.entries()) {
       try {
-      const { buffer, detected, fileHash } = await openUploadFile(file, passwords[index] || "", channelCodesByFile[index] ?? channelCode);
+      const { original, buffer, detected, fileHash } = await openUploadFile(file, passwords[index] || "", channelCodesByFile[index] ?? channelCode);
 
       if (detected.kind === "reference") {
         results.push({ fileName: file.name, status: "skipped", detected, message: "참고용 파일이라 누적 저장하지 않았습니다." });
@@ -47,26 +50,32 @@ export async function POST(request: Request) {
         continue;
       }
 
-      const parsed = parseSalesFile(buffer, file.name, fileChannelCode, mappings[index] ?? mapping, salesDate, productMappings);
+      const corrections = parseTossBenefitOverrides(benefitOverrides[index]);
+      const parsed = parseSalesFile(buffer, file.name, fileChannelCode, mappings[index] ?? mapping, salesDate, productMappings, undefined, corrections);
       if (parsed.missingFields.length) {
         results.push({ fileName: file.name, status: "failed", missingFields: parsed.missingFields, detected });
         continue;
       }
 
+      await saveOriginalUpload(fileHash, original);
       const summary = await commitLocalUpload({
         channelCode: fileChannelCode,
         salesDate,
         fileName: file.name,
         fileHash,
-        fileNote,
+        fileNote: [fileNote, ...Object.entries(corrections).map(([row, benefit]) => `토스 ${row}행 받은 혜택 사용자 선택: ${benefit}`)].filter(Boolean).join('\n') || null,
         mode,
         duplicateAction,
         mapping: parsed.mapping,
         headers: parsed.headers,
         rows: parsed.rows,
-        errors: parsed.errors
+        errors: parsed.errors,
+        excludedUnpaidRows: parsed.excludedUnpaidRows,
+        excludedUnpaidOrders: parsed.excludedUnpaidOrders
       });
       results.push({ fileName: file.name, status: "completed", kind: "orders", channelCode: fileChannelCode, detected, ...summary,
+        originalArchived: true,
+        excludedUnpaidRows:parsed.excludedUnpaidRows,excludedUnpaidOrders:parsed.excludedUnpaidOrders,
         salesDateFrom: parsed.salesDateFrom, salesDateTo: parsed.salesDateTo });
       } catch (error) {
         results.push({ fileName: file.name, status: "failed", error: error instanceof Error ? error.message : "파일 처리에 실패했습니다." });

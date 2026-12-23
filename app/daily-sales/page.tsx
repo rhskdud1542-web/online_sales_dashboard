@@ -13,7 +13,7 @@ import type { buildDailySales } from "@/lib/sales/daily-sales";
 import { formatWon } from "@/lib/utils";
 
 type Monthly = ReturnType<typeof buildDailySales>;
-type Detail = { total: number; netSales: number; page: number; rows: Array<{ id: string; channelName: string; orderNo: string | null; sourceItemId: string | null; productName: string; optionName: string | null; quantity: number; paidAmount: number; cancelRefund: number; netSales: number; status: string | null; excluded: boolean; manuallyAdjusted: boolean }> };
+type Detail = { total: number; netSales: number; page: number; rows: Array<{ id: string; channelName: string; orderNo: string | null; sourceItemId: string | null; productName: string; optionName: string | null; quantity: number | string; paidAmount: number; cancelRefund: number; netSales: number; status: string | null; excluded: boolean; manuallyAdjusted: boolean }> };
 const currentMonth = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul" }).format(new Date()).slice(0, 7);
 
 export default function DailySalesPage() {

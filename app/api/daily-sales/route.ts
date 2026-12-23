@@ -3,6 +3,7 @@ import { readLocalDb } from "@/lib/sales/local-store";
 import { buildDailySales, dailyMonthRange } from "@/lib/sales/daily-sales";
 import { parsePaymentDate } from "@/lib/sales/parser";
 import { channelCodes, type ChannelCode } from "@/lib/types";
+import { customerPaidAmount } from '@/lib/sales/toss-fees';
 
 export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
@@ -18,7 +19,7 @@ export async function GET(request: Request) {
     const items = db.items.filter(row => row.orderDate === date && (!channel || row.channelCode === channel)).sort((a, b) => (a.orderNo ?? a.id).localeCompare(b.orderNo ?? b.id) || a.id.localeCompare(b.id));
     return NextResponse.json({ date, channel, total: items.length, netSales: items.reduce((sum, row) => sum + (row.isCancelled ? 0 : row.netSales), 0),
       page, rows: items.slice((page - 1) * 50, page * 50).map(row => ({ id: row.id, channelName: row.channelName, orderNo: row.orderNo, sourceItemId: row.sourceItemId ?? null,
-        productName: row.productName, optionName: row.optionName, quantity: row.quantity, paidAmount: row.paidAmount, cancelRefund: row.cancelAmount + row.refundAmount,
+        productName: row.productName, optionName: row.optionName, quantity: row.quantityUnknown ? '미확인' : row.quantity, paidAmount: row.channelCode==='naver'?customerPaidAmount(row):row.paidAmount, cancelRefund: row.cancelAmount + row.refundAmount,
         netSales: row.isCancelled ? 0 : row.netSales, status: row.orderStatus, excluded: row.isCancelled, manuallyAdjusted: !!row.priceRevision || !!row.manualClaim })) });
   } catch { return NextResponse.json({ error: "일별 매출 상세를 불러오지 못했습니다." }, { status: 500 }); }
 }

@@ -14,7 +14,7 @@ type OrderRow = {
   product_name: string;
   original_product_name: string;
   option_name: string | null;
-  quantity: number;
+  quantity: number | string;
   paid_amount: number;
   net_sales: number;
   order_status: string | null;
